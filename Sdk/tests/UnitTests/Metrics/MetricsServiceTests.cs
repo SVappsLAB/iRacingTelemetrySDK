@@ -141,38 +141,41 @@ public class MetricsServiceTests
     }
 
     [Fact]
-    public async Task SessionInfo_RecordsSuccessAndFailureOnOneCounter()
+    public async Task SessionInfo_CountsAndSizesEveryRecordBeforeTheParseGate()
     {
         var dataSource = UniqueDataSource();
         await using var service = new MetricsService(null, dataSource);
-        using var recorder = new Recorder(dataSource, MetricNames.SessionInfoRecordsProcessed, MetricNames.SessionInfoProcessDuration);
+        using var recorder = new Recorder(dataSource, MetricNames.SessionInfoRecordsProcessed, MetricNames.SessionInfoSize);
 
-        service.SessionInfo.RecordProcessed(TimeSpan.FromMilliseconds(5), 40_000, 1);
-        service.SessionInfo.RecordFailed(TimeSpan.FromMilliseconds(20), 50_000, new FormatException());
+        service.SessionInfo.RecordReceived(new string('a', 40_000));
+        service.SessionInfo.RecordReceived(new string('b', 50_000));
 
+        // counted on arrival, so the parse outcome is not known yet and carries no tag
         var processed = recorder.For(MetricNames.SessionInfoRecordsProcessed);
         Assert.Equal(2, processed.Length);
-        Assert.Empty(processed[0].Tags);
-        Assert.Equal("System.FormatException", processed[1].Tags[MetricNames.ErrorType]);
-
-        var durations = recorder.For(MetricNames.SessionInfoProcessDuration);
-        Assert.Equal([0.005, 0.02], durations.Select(d => d.Value));
-    }
-
-    [Fact]
-    public async Task SessionInfo_RecordsSizeAndParseAttempts()
-    {
-        var dataSource = UniqueDataSource();
-        await using var service = new MetricsService(null, dataSource);
-        using var recorder = new Recorder(dataSource, MetricNames.SessionInfoSize, MetricNames.SessionInfoParseAttempts);
-
-        service.SessionInfo.RecordProcessed(TimeSpan.FromMilliseconds(5), 40_000, 2);
-        service.SessionInfo.RecordFailed(TimeSpan.FromMilliseconds(20), 50_000, new FormatException());
+        Assert.All(processed, p => Assert.Empty(p.Tags));
 
         var sizes = recorder.For(MetricNames.SessionInfoSize);
         Assert.Equal([40_000d, 50_000d], sizes.Select(s => s.Value));
-        Assert.Empty(sizes[0].Tags);
-        Assert.Equal("System.FormatException", sizes[1].Tags[MetricNames.ErrorType]);
+        Assert.All(sizes, s => Assert.Empty(s.Tags));
+    }
+
+    [Fact]
+    public async Task SessionInfo_RecordsParseDurationAndAttempts()
+    {
+        var dataSource = UniqueDataSource();
+        await using var service = new MetricsService(null, dataSource);
+        using var recorder = new Recorder(dataSource, MetricNames.SessionInfoProcessDuration, MetricNames.SessionInfoParseAttempts);
+
+        service.SessionInfo.RecordParsed(TimeSpan.FromMilliseconds(5), 2);
+        service.SessionInfo.RecordParseFailed(TimeSpan.FromMilliseconds(20), new FormatException());
+
+        // the processed counter no longer carries error.type, so the failure count is this
+        // histogram's count with the error tag set
+        var durations = recorder.For(MetricNames.SessionInfoProcessDuration);
+        Assert.Equal([0.005, 0.02], durations.Select(d => d.Value));
+        Assert.Empty(durations[0].Tags);
+        Assert.Equal("System.FormatException", durations[1].Tags[MetricNames.ErrorType]);
 
         // a failed parse exhausted every strategy, so only the successful record has an attempt count
         var attempts = Assert.Single(recorder.For(MetricNames.SessionInfoParseAttempts));

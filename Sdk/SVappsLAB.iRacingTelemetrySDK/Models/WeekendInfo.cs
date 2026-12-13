@@ -20,6 +20,7 @@ namespace SVappsLAB.iRacingTelemetrySDK;
 public class WeekendInfo
 {
     public string Encoding { get; set; } // "UTF8"
+    public string Locale { get; set; } // en-US
     public string TrackName { get; set; } // spa up
     public int TrackID { get; set; } // 143
     public string TrackLength { get; set; } // 6.93 km (10cm accuracy)
@@ -60,6 +61,7 @@ public class WeekendInfo
     public int SessionID { get; set; } // 0
     public int SubSessionID { get; set; } // 0
     public int LeagueID { get; set; } // 0
+    public int LeagueSeasonID { get; set; } // 0
     public int Official { get; set; } // 0
     public int RaceWeek { get; set; } // 0
     public string EventType { get; set; } // Test

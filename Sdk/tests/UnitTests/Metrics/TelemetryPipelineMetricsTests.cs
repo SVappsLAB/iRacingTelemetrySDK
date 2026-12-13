@@ -255,7 +255,9 @@ public class TelemetryPipelineMetricsTests
         var processed = collector.Sum(MetricNames.SessionInfoRecordsProcessed);
         Assert.True(processed > 0, $"no session info was parsed. instruments: {collector.Describe()}");
 
+        // a model consumer parses every record it receives, so all four line up
         Assert.Equal(processed, collector.Count(MetricNames.SessionInfoSize));
+        Assert.Equal(processed, collector.Count(MetricNames.SessionInfoProcessDuration));
         Assert.Equal(processed, collector.Count(MetricNames.SessionInfoParseAttempts));
 
         // a real session info yaml is kilobytes, not a handful of bytes
@@ -265,12 +267,13 @@ public class TelemetryPipelineMetricsTests
     }
 
     [Fact]
-    public async Task SessionInfo_NotParsedWhenOnlyRawYamlIsHandled()
+    public async Task SessionInfo_IsCountedAndSizedForARawOnlyConsumer()
     {
         using var factory = new TestMeterFactory();
         await using var client = CreateClient(factory);
         using var collector = new Collector(factory);
 
+        // nothing asks for the parsed model, so nothing parses - the count and the size still have to arrive
         var rawUpdates = 0;
         await client.Monitor(new TelemetryHandlers<PipelineTelemetryData>
         {
@@ -283,7 +286,14 @@ public class TelemetryPipelineMetricsTests
         }, TestContext.Current.CancellationToken);
 
         Assert.True(rawUpdates > 0, "the raw session info yaml was not delivered");
-        Assert.Equal(0, collector.Sum(MetricNames.SessionInfoRecordsProcessed));
+        var processed = collector.Sum(MetricNames.SessionInfoRecordsProcessed);
+        Assert.True(processed > 0, $"no session info was counted. instruments: {collector.Describe()}");
+        Assert.Equal(processed, collector.Count(MetricNames.SessionInfoSize));
+        Assert.True(collector.Median(MetricNames.SessionInfoSize) > 1024,
+            $"session info size looks wrong: {collector.Median(MetricNames.SessionInfoSize)} bytes");
+
+        // parse cost is only charged to consumers that actually parse
+        Assert.Equal(0, collector.Count(MetricNames.SessionInfoProcessDuration));
         Assert.Equal(0, collector.Count(MetricNames.SessionInfoParseAttempts));
     }
 

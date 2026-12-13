@@ -169,8 +169,16 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
     readonly Channel<string> _rawSessionDataChannel;
     readonly Channel<TelemetrySessionInfo> _sessionDataChannel;
     readonly Channel<StampedSample<T>> _telemetryDataChannel;
-    readonly Channel<string> _internalSessionInfoChannel;
+    readonly Channel<SessionInfoUpdate> _internalSessionInfoChannel;
     IMetricsService? _metricsService;
+
+    // parsing a full session-info document takes milliseconds, so it is skipped when nothing
+    // consumes the parsed model: Monitor(handlers) was given no OnSessionInfoUpdate and the
+    // SessionData stream was never requested. stream consumers may subscribe after monitoring
+    // starts, so Monitor(ct) always parses.
+    volatile bool _parseSessionInfoByDefault = true;
+    volatile bool _sessionDataStreamRequested;
+    bool ParsedSessionInfoWanted => _sessionDataStreamRequested || _parseSessionInfoByDefault;
     Task<int>? _dataProcessingTask;
     Task? _sessionInfoProcessorTask;
     CancellationTokenSource? _internalCts;    // internal cancellation token source - linked to external token, owned by TelemetryClient
@@ -178,9 +186,6 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
     private ILogger _logger;
 
     private volatile bool _isInitialized = false;
-
-    // typed session info is parsed only when OnSessionInfoUpdate handler is active
-    private volatile bool _parseSessionInfo = true;
     private volatile bool _isPaused = false;
     private bool _lastConnectionStatus = false;
 
@@ -211,6 +216,9 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
     // between handler fault and provider error
     private sealed class SyncHandlerFaultException(Exception innerException) : Exception(innerException.Message, innerException);
 
+    // a queued session-info update.
+    private readonly record struct SessionInfoUpdate(string Yaml, TaskCompletionSource? Processed);
+
     /// <inheritdoc />
     public IAsyncEnumerable<ConnectState> ConnectStates => GetConnectStatesEnumerable();
 
@@ -225,7 +233,8 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
     {
         get
         {
-            _parseSessionInfo = true;
+            // user wants the parsed model, so keep parsing
+            _sessionDataStreamRequested = true;
             return GetSessionDataEnumerable();
         }
     }
@@ -373,8 +382,12 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
             SingleWriter = false // Both Live and IBT can write
         };
         // updates arriving faster than they can be parsed are evicted unparsed - count them
-        _internalSessionInfoChannel = Channel.CreateBounded<string>(
-            sessionInfoChannelOptions, _ => _metricsService?.SessionInfo.ParseBacklogOverflow(1));
+        _internalSessionInfoChannel = Channel.CreateBounded<SessionInfoUpdate>(
+            sessionInfoChannelOptions, dropped =>
+            {
+                dropped.Processed?.TrySetResult();
+                _metricsService?.SessionInfo.ParseBacklogOverflow(1);
+            });
 
         // initialize data provider
         _dataProvider = _ibtOptions == null ? new LiveDataProvider(_logger, RecordMissedTicks) : new IBTDataProvider(_logger, _ibtOptions, RecordPlaybackLag);
@@ -418,7 +431,8 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
 
         BeginMonitor();
 
-        _parseSessionInfo = handlers.OnSessionInfoUpdate != null;
+        // before subscribing: a SessionData stream requested by the handler loop overrides this
+        _parseSessionInfoByDefault = handlers.OnSessionInfoUpdate != null;
 
         var subscriptionTask = SubscribeToHandlers(handlers, linkedCts);
         var monitorTask = RunMonitor(linkedCts.Token);
@@ -899,27 +913,33 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
 
         try
         {
-            await foreach (var rawYaml in _internalSessionInfoChannel.Reader.ReadAllAsync(ct))
+            await foreach (var update in _internalSessionInfoChannel.Reader.ReadAllAsync(ct))
             {
                 try
                 {
-                    _rawSessionDataChannel.Writer.TryWrite(rawYaml);
+                    // counted here rather than in ParseSessionInfo: a consumer that only takes
+                    // the raw yaml never parses, and its updates still have to be countable
+                    _metricsService?.SessionInfo.RecordReceived(update.Yaml);
 
-                    if (!_parseSessionInfo)
-                    {
-                        continue;
-                    }
+                    _rawSessionDataChannel.Writer.TryWrite(update.Yaml);
 
-                    var sessionInfo = ParseSessionInfo(rawYaml);
-                    if (sessionInfo != null)
+                    if (ParsedSessionInfoWanted)
                     {
-                        _sessionDataChannel.Writer.TryWrite(sessionInfo);
+                        var sessionInfo = ParseSessionInfo(update.Yaml);
+                        if (sessionInfo != null)
+                        {
+                            _sessionDataChannel.Writer.TryWrite(sessionInfo);
+                        }
                     }
                 }
                 catch (Exception e)
                 {
                     _logger.LogError(e, "Error processing session info");
                     _errorChannel.Writer.TryWrite(e);
+                }
+                finally
+                {
+                    update.Processed?.TrySetResult();
                 }
             }
         }
@@ -942,8 +962,6 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
     private TelemetrySessionInfo? ParseSessionInfo(string rawSessionInfoYaml)
     {
         TelemetrySessionInfo? sessionInfo = null;
-        // a full pass over the yaml, but it's trivial
-        var sizeBytes = System.Text.Encoding.UTF8.GetByteCount(rawSessionInfoYaml);
         var startTimestamp = Stopwatch.GetTimestamp();
         try
         {
@@ -951,12 +969,12 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
             sessionInfo = parseResult.Model;
 
             var elapsed = Stopwatch.GetElapsedTime(startTimestamp);
-            _metricsService?.SessionInfo.RecordProcessed(elapsed, sizeBytes, parseResult.ParseAttemptsRequired);
+            _metricsService?.SessionInfo.RecordParsed(elapsed, parseResult.ParseAttemptsRequired);
             _logger.LogDebug("sessionInfo deserialize complete. required {attempts} attempts. ({elapsedMs}ms)", parseResult.ParseAttemptsRequired, (long)elapsed.TotalMilliseconds);
         }
         catch (Exception e)
         {
-            _metricsService?.SessionInfo.RecordFailed(Stopwatch.GetElapsedTime(startTimestamp), sizeBytes, e);
+            _metricsService?.SessionInfo.RecordParseFailed(Stopwatch.GetElapsedTime(startTimestamp), e);
             _logger.LogError(e, "error deserializing or sending sessionTelemetryInfo event");
             _errorChannel.Writer.TryWrite(e);
         }
@@ -1039,9 +1057,10 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
 
         // check connection
         var isConnected = _dataProvider.IsConnected;
+        var connectionChanged = isConnected != _lastConnectionStatus;
 
         // if connection state changed, send event
-        if (isConnected != _lastConnectionStatus)
+        if (connectionChanged)
         {
             _logger.LogDebug("isConnected changed from {lastState} to {currState}", _lastConnectionStatus, isConnected);
 
@@ -1059,14 +1078,8 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
         }
 
         // if new session info, queue for processing
-        if (_dataProvider.IsSessionInfoUpdated())
-        {
-            if (!IsPaused)
-            {
-                var rawSessionInfoYaml = _dataProvider.GetSessionInfoYaml();
-                _internalSessionInfoChannel.Writer.TryWrite(rawSessionInfoYaml);
-            }
-        }
+        if ((_dataProvider.IsSessionInfoUpdated() || connectionChanged) && !IsPaused)
+            await QueueSessionInfo(_dataProvider.GetSessionInfoYaml(), ct).ConfigureAwait(false);
 
         // wait for new telemetry data with cancellation support
         var signaled = await _dataProvider.WaitForDataReady(TimeSpan.FromMilliseconds(DATA_READY_TIMEOUT_MS), ct).ConfigureAwait(false);
@@ -1086,6 +1099,25 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
         }
 
         return true;	// data processed
+    }
+
+    // queues a session-info update for the session-info processor.
+    private async ValueTask QueueSessionInfo(string yaml, CancellationToken ct)
+    {
+        if (IsOnlineMode)
+        {
+            _internalSessionInfoChannel.Writer.TryWrite(new SessionInfoUpdate(yaml, null));
+            return;
+        }
+
+        // one waited update is queued at a time, so the bounded channel never drops one
+        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_internalSessionInfoChannel.Writer.TryWrite(new SessionInfoUpdate(yaml, processed)))
+            return;     // channel completed - monitoring is shutting down
+
+        // the processor ending (cancelled or faulted) must not strand the data loop
+        var processorTask = _sessionInfoProcessorTask ?? Task.CompletedTask;
+        await Task.WhenAny(processed.Task, processorTask).WaitAsync(ct).ConfigureAwait(false);
     }
 
     private T GetTelemetryDataSample()
@@ -1162,18 +1194,12 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
             _connectStateChannel.Writer.TryWrite(ConnectState.Connected);
 
             // update and send session info event
-            if (_dataProvider.IsSessionInfoUpdated())
-            {
-                if (!IsPaused)
-                {
-                    var rawSessionInfoYaml = _dataProvider.GetSessionInfoYaml();
-                    _internalSessionInfoChannel.Writer.TryWrite(rawSessionInfoYaml);
-                }
-            }
+            if (_dataProvider.IsSessionInfoUpdated() && !IsPaused)
+                await QueueSessionInfo(_dataProvider.GetSessionInfoYaml(), token).ConfigureAwait(false);
 
-            // loop until we are at eof, cancelled, or shutdown requested. WaitForDataReady
-            // paces the records to the requested playback speed
-            for (numRecords = 0; !token.IsCancellationRequested; numRecords++)
+            // playback speed is paced by the provider's governor, inside WaitForDataReady
+            // loop until we are at eof, cancelled, or shutdown requested
+            while (!token.IsCancellationRequested)
             {
                 var dataAvailable = await _dataProvider.WaitForDataReady(TimeSpan.Zero, token).ConfigureAwait(false);
                 if (!dataAvailable)
@@ -1189,6 +1215,10 @@ public class TelemetryClient<[DynamicallyAccessedMembers(DynamicallyAccessedMemb
                 {
                     await DeliverTelemetryData(new(GetTelemetryDataSample(), acquiredTimestamp)).ConfigureAwait(false);
                 }
+
+                // counted before the cancellation check below, so a record already delivered
+                // is never dropped from the total when cancellation lands during delivery
+                numRecords++;
 
                 // Yield periodically for responsive cancellation
                 if (numRecords % 100 == 0)

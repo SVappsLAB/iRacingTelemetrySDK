@@ -267,20 +267,24 @@ internal class SessionInfoMeters
 
     public SessionInfoMeters(Meter meter)
     {
+        // counted when the update is taken off the internal queue, before the parse gate - a
+        // consumer that only reads the raw yaml never parses, and still needs the count
         Processed = meter.CreateCounter<long>(
             MetricNames.SessionInfoRecordsProcessed,
             unit: "{record}",
-            description: "Number of session info records processed. Failed records carry the error.type attribute.");
+            description: "Number of session info records received, whether or not they were parsed.");
 
+        // only the records that were actually parsed. a failed parse carries the error.type
+        // attribute, so the failure count is this histogram's count with error.type set
         Duration = meter.CreateHistogram<double>(
             MetricNames.SessionInfoProcessDuration,
             unit: "s",
-            description: "Time spent parsing each session info record.",
+            description: "Time spent parsing each session info record that was parsed. Failed parses carry the error.type attribute.",
             tags: null,
             advice: DurationAdvice);
 
         // parse_backlog: updates arrived faster than they could be parsed and were evicted from the
-        // internal queue unparsed. consumer_overflow: parsed updates were evicted from a public stream
+        // internal queue unparsed. consumer_overflow: updates were evicted from a public stream
         // because nobody read them in time - tagged with which stream
         Dropped = meter.CreateCounter<long>(
             MetricNames.SessionInfoRecordsDropped,
@@ -307,23 +311,27 @@ internal class SessionInfoMeters
     public Histogram<long> Size { get; private set; }
     public Histogram<long> ParseAttempts { get; private set; }
 
-    // session info updates are infrequent, so the caller always measures elapsed time
-    internal void RecordProcessed(TimeSpan elapsed, int sizeBytes, int parseAttempts)
+    // every update that reaches the pipeline, whether or not anyone wants it parsed. the
+    // byte count is a full pass over the yaml, so it is only taken while something collects
+    // it - updates are infrequent, but the pass is not free on a full field's worth of yaml
+    internal void RecordReceived(string yaml)
     {
         Processed.Add(1);
+
+        if (Size.Enabled)
+            Size.Record(System.Text.Encoding.UTF8.GetByteCount(yaml));
+    }
+
+    // session info updates are infrequent, so the caller always measures elapsed time
+    internal void RecordParsed(TimeSpan elapsed, int parseAttempts)
+    {
         Duration.Record(elapsed.TotalSeconds);
-        Size.Record(sizeBytes);
         ParseAttempts.Record(parseAttempts);
     }
 
     // a failure means every parse strategy was exhausted, so there is no attempt count to add
-    internal void RecordFailed(TimeSpan elapsed, int sizeBytes, Exception ex)
-    {
-        var errorType = MetricTags.ErrorType(ex);
-        Processed.Add(1, errorType);
-        Duration.Record(elapsed.TotalSeconds, errorType);
-        Size.Record(sizeBytes, errorType);
-    }
+    internal void RecordParseFailed(TimeSpan elapsed, Exception ex) =>
+        Duration.Record(elapsed.TotalSeconds, MetricTags.ErrorType(ex));
 
     internal void ParseBacklogOverflow(long count) => Dropped.Add(count, ParseBacklogTag);
     internal void SessionDataOverflow(long count) => Dropped.Add(count, ConsumerOverflowTag, SessionDataStreamTag);
