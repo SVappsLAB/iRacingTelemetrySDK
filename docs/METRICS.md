@@ -28,25 +28,27 @@ For the threading model and buffering policy these instruments measure, see [Arc
 | `svappslab.iracingsdk.telemetry.handler.duration` | Histogram | `s` | Consumer time: the handler's own work on one telemetry record |
 | `svappslab.iracingsdk.telemetry.total.duration` | Histogram | `s` | End to end: Latency of one record, from acquisition until the handler finished; equals SDK plus handler time |
 | `svappslab.iracingsdk.telemetry.sample.interval` | Histogram | `s` | Cadence between records: the previous record's acquisition until this one's. Not a latency - see [Latency versus cadence](#latency-versus-cadence) |
-| `svappslab.iracingsdk.session_info.records.processed` | Counter | `{record}` | Session-info records processed |
-| `svappslab.iracingsdk.session_info.process.duration` | Histogram | `s` | Time spent parsing each session-info record |
+| `svappslab.iracingsdk.session_info.records.processed` | Counter | `{record}` | Session-info records received, whether or not they were parsed |
+| `svappslab.iracingsdk.session_info.process.duration` | Histogram | `s` | Time spent parsing each session-info record that was parsed |
 | `svappslab.iracingsdk.session_info.records.dropped` | Counter | `{record}` | Session-info records lost before reaching the consumer |
-| `svappslab.iracingsdk.session_info.size` | Histogram | `By` | UTF-8 encoded size of each session-info record |
+| `svappslab.iracingsdk.session_info.size` | Histogram | `By` | UTF-8 encoded size of each session-info record received |
 | `svappslab.iracingsdk.session_info.parse.attempts` | Histogram | `{attempt}` | Parse attempts required by each successfully parsed session-info record |
 | `svappslab.iracingsdk.playback.lag` | Histogram | `s` | How far behind its scheduled time each paced IBT playback record was read |
 
 ## Metric Attributes
 
 - `svappslab.iracingsdk.data_source`: `live` or `ibt`. Set on the meter, so it appears on every measurement.
-- `error.type` (the two processed counters, `telemetry.decode.duration`, `session_info.process.duration`, and `session_info.size`): the exception's full type name. It is present only for failed records. The remaining histograms - `telemetry.sdk.duration`, `telemetry.handler.duration`, `telemetry.total.duration`, `telemetry.sample.interval`, `session_info.parse.attempts`, and `playback.lag` - never carry it.
+- `error.type` (`telemetry.records.processed`, `telemetry.decode.duration`, and `session_info.process.duration`): the exception's full type name. It is present only for failed records, so the count of failed session-info parses is the number of `session_info.process.duration` measurements carrying it. The remaining instruments - `session_info.records.processed`, `session_info.size`, `telemetry.sdk.duration`, `telemetry.handler.duration`, `telemetry.total.duration`, `telemetry.sample.interval`, `session_info.parse.attempts`, and `playback.lag` - never carry it.
 - `svappslab.iracingsdk.drop.reason` (telemetry dropped counter):
   - `missed_tick`: live only. iRacing wrote ticks the SDK never read because its read loop fell behind, for example behind a slow synchronous handler.
   - `consumer_overflow`: async delivery only. Records were read but evicted from the 60-record delivery buffer because the `OnTelemetryUpdate` handler could not keep up.
 - `svappslab.iracingsdk.drop.reason` (session-info dropped counter):
   - `parse_backlog`: updates arrived faster than they could be parsed and were evicted unparsed from the 10-record internal queue.
-  - `consumer_overflow`: records were evicted from a 60-record public stream because nobody read them in time. Also carries `svappslab.iracingsdk.session_info.stream`: `session_data` (`SessionData` / `OnSessionInfoUpdate`) or `session_data_yaml` (`SessionDataYaml` / `OnRawSessionInfoUpdate`). Both streams are filled on every update, so a stream the application never reads starts counting drops after 60 updates; filter on the stream you consume.
+  - `consumer_overflow`: records were evicted from a 60-record public stream because nobody read them in time. Also carries `svappslab.iracingsdk.session_info.stream`: `session_data` (`SessionData` / `OnSessionInfoUpdate`) or `session_data_yaml` (`SessionDataYaml` / `OnRawSessionInfoUpdate`). `session_data_yaml` is filled on every update, and `session_data` is filled whenever the SDK is parsing (see below), so an unread stream starts counting drops after 60 updates; filter on the stream you consume.
 
-`svappslab.iracingsdk.session_info.parse.attempts` is 1 when the YAML parsed as-is and 2 when it had to be repaired first. A parse that fails records no attempt count; it appears as `error.type` on the processed counter instead. A rising attempt count explains slower parse durations.
+`svappslab.iracingsdk.session_info.records.processed` and `svappslab.iracingsdk.session_info.size` are recorded when an update arrives, before the SDK decides whether to parse it. The SDK parses only when the application consumes the parsed model - an `OnSessionInfoUpdate` handler or the `SessionData` stream - so a consumer that takes only the raw YAML (`OnRawSessionInfoUpdate` / `SessionDataYaml`) gets a count and a size for every update, and no `session_info.process.duration` or `session_info.parse.attempts` at all. The count is how many updates the session produced; the duration histogram's count is how many of them you paid to parse.
+
+`svappslab.iracingsdk.session_info.parse.attempts` is 1 when the YAML parsed as-is and 2 when it had to be repaired first. A parse that fails records no attempt count; it appears as an `error.type` measurement on `session_info.process.duration` instead. A rising attempt count explains slower parse durations.
 
 `svappslab.iracingsdk.playback.lag` is recorded only for IBT playback with a `playBackSpeedMultiplier` set. It is zero when a record is read on time. A rising tail means the consumer or machine cannot keep up with the requested speed. Max-speed playback has no schedule and records nothing.
 

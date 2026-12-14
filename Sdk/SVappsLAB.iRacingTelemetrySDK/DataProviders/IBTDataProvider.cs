@@ -42,9 +42,9 @@ internal unsafe class IBTDataProvider : DataProviderBase, IDataProvider
         {
             throw new FileNotFoundException($"IBT file [{ibtOptions.IbtFilePath}] not found", ibtOptions.IbtFilePath);
         }
-        if (!ibtOptions.IbtFilePath.EndsWith(".ibt"))
+        if (!ibtOptions.IbtFilePath.EndsWith(".ibt", StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException($"File [{ibtOptions.IbtFilePath}] is not an IBT file", ibtOptions.IbtFilePath);
+            throw new ArgumentException($"File [{ibtOptions.IbtFilePath}] is not an IBT file", nameof(ibtOptions));
         }
         _ibtOptions = ibtOptions;
         _governor = new SimpleGovernor(_logger, _ibtOptions!.PlayBackSpeedMultiplier, onPlaybackLag);
