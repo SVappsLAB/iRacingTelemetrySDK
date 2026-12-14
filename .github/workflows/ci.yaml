@@ -4,23 +4,32 @@ on:
 
 jobs:
   buildAndTest:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: Sdk
     steps:
       # not 'lfs: true' - that pulls every lfs object at HEAD (~319MB)
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      # the unit tests play back a real ibt file
-      - name: fetch ibt test data
+      # the shared test data: one ibt file
+      - name: fetch test data
         working-directory: ${{ github.workspace }}
-        run: git lfs pull --include "Sdk/tests/SmokeTests/data/ibt/raygr22_roadatlanta full 2025-07-15.ibt"
+        run: git lfs pull --include "data/roadatlanta_2025.ibt"
 
       - name: setup
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
+
+      # Run before solution restore/build: Analysis is bundled by pack, not a project reference
+      # of the SDK. A solution build would hide missing restore/build work in standalone pack.
+      - name: standalone package from clean sources
+        run: dotnet pack ./SVappsLAB.iRacingTelemetrySDK/SVappsLAB.iRacingTelemetrySDK.csproj -c release -o artifacts
 
       - name: restore dependencies
         run: dotnet restore
@@ -28,9 +37,18 @@ jobs:
         run: dotnet build --no-restore -c release
       - name: unit tests
         run: dotnet run --no-restore -c release --project ./tests/UnitTests/UnitTests.csproj
+      - name: analyzer tests
+        run: dotnet run --no-restore -c release --project ./tests/AnalyzerTests/AnalyzerTests.csproj
 
-    # the ibt smoke tests are not run here. they do pass headlessly on a runner (they
-    # only read ibt files - no iRacing needed), but the 3 files they sweep are ~191MB
-    # of lfs data per run. to enable, fetch them above and add:
-    # - name: ibt tests
-    #   run: dotnet run --no-restore -c release --no-launch-profile --project ./tests/SmokeTests/SmokeTests.csproj -- --filter-trait "Category=ibt"
+      - name: ibt smoke tests
+        run: dotnet run --no-restore -c release --no-launch-profile --project ./tests/SmokeTests/SmokeTests.csproj -- --filter-trait "Category=ibt"
+
+      # the samples are consumer-shaped - one PackageReference to the published SDK - and
+      # Samples/Directory.Build.targets swaps that for the SDK projects in this tree. building
+      # them here is what catches an API change that breaks a sample; restoring the published
+      # package instead could not, since that package still carries the old API. runs after
+      # the tests so a broken sample never hides a test result, and restores on its own
+      # because the restore above covers only the SDK solution
+      - name: build samples
+        working-directory: ${{ github.workspace }}
+        run: dotnet build Samples/Samples.slnx -c release
