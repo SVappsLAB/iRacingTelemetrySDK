@@ -27,7 +27,6 @@ public class Aot
     static readonly TimeSpan PublishTimeout = TimeSpan.FromMinutes(10);
     static readonly TimeSpan RunTimeout = TimeSpan.FromMinutes(5);
 
-    static readonly string IbtDataDirectory = Path.Combine(AppContext.BaseDirectory, "data", "ibt");
     static readonly string PublishDirectory = Path.Combine(AppContext.BaseDirectory, "aot-publish");
 
     // native AOT needs vswhere.exe
@@ -35,7 +34,7 @@ public class Aot
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft Visual Studio", "Installer");
 
     // published once per test run, shared by every test
-    static readonly Lazy<Task<string>> PublishedExe = new(PublishAsync);
+    static readonly Lazy<Task<string>> PublishedExe = new(Publish);
 
     readonly ITestOutputHelper _output;
 
@@ -46,14 +45,14 @@ public class Aot
     }
 
     public static TheoryData<string> IbtFiles =>
-        new(Directory.GetFiles(IbtDataDirectory, "*.ibt").Select(Path.GetFileName).Order()!);
+        new(IbtTestFiles.All.Select(Path.GetFileName)!);
 
     [Theory]
     [MemberData(nameof(IbtFiles))]
     public async Task NativeAot_Ibt(string ibtFile)
     {
         var exe = await PublishedExe.Value;
-        await RunAsync(exe, Path.Combine(IbtDataDirectory, ibtFile));
+        await Run(exe, IbtTestFiles.All.Single(file => Path.GetFileName(file) == ibtFile));
     }
 
     [Fact]
@@ -62,23 +61,23 @@ public class Aot
         Assert.SkipUnless(Live.IsIRacingConnected(), "iRacing is not running with an active session");
 
         var exe = await PublishedExe.Value;
-        await RunAsync(exe, "--live", LIVE_SECS.ToString());
+        await Run(exe, "--live", LIVE_SECS.ToString());
     }
 
-    async Task RunAsync(string exe, params string[] args)
+    async Task Run(string exe, params string[] args)
     {
-        var (exitCode, output) = await RunProcessAsync(exe, args, RunTimeout);
+        var (exitCode, output) = await RunProcess(exe, args, RunTimeout);
         _output.WriteLine(output);
 
         Assert.True(exitCode == 0, $"AotSmokeTest exited with {exitCode}\n{output}");
     }
 
-    static async Task<string> PublishAsync()
+    static async Task<string> Publish()
     {
         var project = typeof(Aot).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(a => a.Key == "AotSmokeTestProject").Value!;
 
-        var (exitCode, output) = await RunProcessAsync("dotnet",
+        var (exitCode, output) = await RunProcess("dotnet",
             ["publish", project, "-c", "Release", "-r", "win-x64", "-o", PublishDirectory],
             PublishTimeout);
 
@@ -88,7 +87,7 @@ public class Aot
         return Path.Combine(PublishDirectory, "AotSmokeTest.exe");
     }
 
-    static async Task<(int ExitCode, string Output)> RunProcessAsync(string fileName, IEnumerable<string> args, TimeSpan timeout)
+    static async Task<(int ExitCode, string Output)> RunProcess(string fileName, IEnumerable<string> args, TimeSpan timeout)
     {
         var startInfo = new ProcessStartInfo(fileName)
         {

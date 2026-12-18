@@ -38,7 +38,7 @@ public class TelemetryPipelineMetricsTests
 
     // a few hundred records - more than the 60-record delivery buffer, so a slow consumer is
     // guaranteed to fall far enough behind for records to be evicted
-    static string IbtFile => Path.Combine(AppContext.BaseDirectory, "data", "ibt", "metrics-playback.ibt");
+    static string IbtFile => Path.Combine(AppContext.BaseDirectory, "data", "roadatlanta_2025.ibt");
 
     // hands out a meter per client and remembers which ones it made, so the collector picks out
     // exactly one client's instruments while other tests using the "ibt" data source run in parallel

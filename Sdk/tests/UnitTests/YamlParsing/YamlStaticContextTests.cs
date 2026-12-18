@@ -41,7 +41,7 @@ public class YamlStaticContextTests
     [Fact]
     public async Task StaticDeserializer_IbtSessionInfo_MatchesReflection()
     {
-        await using var provider = new IBTDataProvider(NullLogger.Instance, new IBTOptions("data/ibt/metrics-playback.ibt"));
+        await using var provider = new IBTDataProvider(NullLogger.Instance, new IBTOptions("data/roadatlanta_2025.ibt"));
         provider.OpenDataSource();
 
         AssertSameModel(provider.GetSessionInfoYaml());

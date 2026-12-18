@@ -28,8 +28,8 @@
   <ItemGroup>
     <!-- linked rather than copied - a real IBT file is the only way to exercise the full
          acquire/create/handoff/handler pipeline that the latency metrics measure -->
-    <Content Include="..\SmokeTests\data\ibt\raygr22_roadatlanta full 2025-07-15.ibt">
-      <Link>data\ibt\metrics-playback.ibt</Link>
+    <Content Include="..\..\..\data\roadatlanta_2025.ibt">
+      <Link>data\roadatlanta_2025.ibt</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>

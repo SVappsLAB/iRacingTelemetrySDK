@@ -18,6 +18,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using SVappsLAB.iRacingTelemetrySDK;
+using SVappsLAB.iRacingTelemetrySDK.DataProviders;
 
 
 namespace SmokeTests;
@@ -27,9 +28,6 @@ namespace SmokeTests;
 public class IBT : Base<IBT>
 {
     const int TIMEOUT_SECS = 5;
-
-    // resolve relative to the test assembly's own location
-    private static readonly string IbtDataDirectory = Path.Combine(AppContext.BaseDirectory, "data", "ibt");
 
     public IBT(ITestOutputHelper output) : base(output)
     {
@@ -49,7 +47,7 @@ public class IBT : Base<IBT>
         {
             var testData = new TheoryData<string, Func<ILogger, ITelemetryClient<TelemetryData>>>();
 
-            var ibtFiles = Directory.GetFiles(IbtDataDirectory, "*.ibt");
+            var ibtFiles = IbtTestFiles.All;
 
             foreach (var ibtFile in ibtFiles)
             {
@@ -78,7 +76,7 @@ public class IBT : Base<IBT>
         // happens once Monitor() starts pumping data), so GetValue() must return null instead of
         // throwing NullReferenceException. Requires Synchronous mode - GetValue() throws outright in
         // the default Async mode (see GetValueInAsyncMode_Throws).
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(
             _logger,
@@ -94,7 +92,7 @@ public class IBT : Base<IBT>
         // the SDK only works in one delivery mode at a time - GetValue() is unusable in the default
         // Async mode regardless of whether Monitor() has started, since production and consumption
         // run on independent tasks and there is no way to guarantee it reflects the delivered sample.
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(_logger, new IBTOptions(ibtFile));
 
@@ -104,12 +102,55 @@ public class IBT : Base<IBT>
     [Fact]
     public async Task GetValueAfterDispose_Throws()
     {
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         var client = TelemetryClient<TelemetryData>.Create(_logger, new IBTOptions(ibtFile));
         await client.DisposeAsync();
 
         Assert.Throws<ObjectDisposedException>(() => client.GetValue("RPM"));
+    }
+
+    public static TheoryData<string> IbtFiles
+    {
+        get
+        {
+            var data = new TheoryData<string>();
+            foreach (var ibtFile in IbtTestFiles.All)
+                data.Add(ibtFile);
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(IbtFiles))]
+    public async Task PlaybackDeliversEveryRecordInTheFile(string ibtFile)
+    {
+        // the file's own record count is the expected total - playback must not drop the
+        // final record
+        int expectedRecords;
+        await using (var provider = new IBTDataProvider(NullLogger.Instance, new IBTOptions(ibtFile)))
+        {
+            provider.OpenDataSource();
+            expectedRecords = provider.GetNumRecordsInIBTFile(new FileInfo(ibtFile).Length);
+        }
+
+        // synchronous delivery hands every record to the handler; async delivery may drop
+        // records from its bounded channel at max speed
+        await using var client = TelemetryClient<TelemetryData>.Create(
+            _logger,
+            new IBTOptions(ibtFile),
+            new ClientOptions { DeliveryMode = TelemetryDeliveryMode.Synchronous });
+
+        var delivered = 0;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var reported = await client.Monitor(new TelemetryHandlers<TelemetryData>
+        {
+            OnTelemetryUpdate = _ => { delivered++; return Task.CompletedTask; }
+        }, cts.Token);
+
+        Assert.False(cts.IsCancellationRequested, "playback timed out before reaching the end of the file");
+        Assert.Equal(expectedRecords, delivered);
+        Assert.Equal(expectedRecords, reported);
     }
 
     [Fact]
@@ -118,7 +159,7 @@ public class IBT : Base<IBT>
         // calling GetTelemetryVariables() before the provider has read headers must
         // return an empty list without caching it - once Monitor() starts and headers become
         // available, later calls must return the real list, not the stale empty one.
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(_logger, new IBTOptions(ibtFile));
 
@@ -146,7 +187,7 @@ public class IBT : Base<IBT>
     [Fact]
     public async Task GetTelemetryVariablesAfterDispose_Throws()
     {
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         var client = TelemetryClient<TelemetryData>.Create(_logger, new IBTOptions(ibtFile));
         await client.DisposeAsync();
@@ -217,7 +258,7 @@ public class IBT : Base<IBT>
         {
             var testData = new TheoryData<string, Func<ILogger, ITelemetryClient<TelemetryData>>>();
 
-            var ibtFiles = Directory.GetFiles(IbtDataDirectory, "*.ibt");
+            var ibtFiles = IbtTestFiles.All;
 
             foreach (var ibtFile in ibtFiles)
             {
@@ -296,7 +337,7 @@ public class IBT : Base<IBT>
     {
         // a synchronous-mode handler exception must fault Monitor() directly,
         // exactly like Async mode, and must never be routed to OnError.
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(
             _logger,
@@ -327,7 +368,7 @@ public class IBT : Base<IBT>
     [Fact]
     public async Task SynchronousModeWithoutTelemetryHandler_MonitorNoHandlersOverload_Throws()
     {
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(
             _logger,
@@ -340,7 +381,7 @@ public class IBT : Base<IBT>
     [Fact]
     public async Task SynchronousModeWithoutTelemetryHandler_MonitorHandlersOverload_Throws()
     {
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(
             _logger,
@@ -356,11 +397,49 @@ public class IBT : Base<IBT>
                 CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task PacedPlaybackMatchesRequestedSpeed(int speed)
+    {
+        // IBT data is 60 Hz, so a paced replay should deliver 60 x speed rows per second
+        const int SECONDS = 4;
+        var ibtFile = IbtTestFiles.Shared;
+
+        await using var client = TelemetryClient<TelemetryData>.Create(_logger, new IBTOptions(ibtFile, speed));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(SECONDS));
+
+        var rows = 0;
+        long firstRow = 0, lastRow = 0;
+
+        await client.Monitor(
+            new TelemetryHandlers<TelemetryData>
+            {
+                OnTelemetryUpdate = _ =>
+                {
+                    var now = Stopwatch.GetTimestamp();
+                    if (rows++ == 0)
+                        firstRow = now;
+                    lastRow = now;
+                    return Task.CompletedTask;
+                }
+            },
+            cts.Token);
+
+        // rows per second across the delivered rows, first to last
+        var rate = (rows - 1) / Stopwatch.GetElapsedTime(firstRow, lastRow).TotalSeconds;
+        var expected = 60 * speed;
+        _output.WriteLine($"{speed}x: {rows} rows, {rate:F1} rows/s (expected {expected:F1})");
+
+        // the governor corrects its delay every half second, so allow some settling
+        Assert.InRange(rate, expected * 0.85, expected * 1.15);
+    }
+
     [Fact]
     public async Task MultipleHandlers_OneThrows_FaultsMonitorPromptly()
     {
         // with multiple handlers registered, a throwing handler must fault Monitor promptly.
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "raygr22*").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(
             _logger,
@@ -390,7 +469,7 @@ public class IBT : Base<IBT>
     [Fact]
     public async Task HungHandlerFaultsMonitorAfterShutdownTimeout()
     {
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(
             _logger,
@@ -416,7 +495,7 @@ public class IBT : Base<IBT>
     [Fact]
     public async Task HandlerMonitorRejectsCompletedClientBeforeStartingHandlers()
     {
-        var ibtFile = Directory.GetFiles(IbtDataDirectory, "*.ibt").First();
+        var ibtFile = IbtTestFiles.Shared;
 
         await using var client = TelemetryClient<TelemetryData>.Create(
             _logger,

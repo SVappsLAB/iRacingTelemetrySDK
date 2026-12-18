@@ -10,7 +10,7 @@ dotnet test --project .\Sdk\tests\UnitTests\UnitTests.csproj
 
 ## Offline IBT Smoke Tests
 
-IBT smoke tests use bundled `.ibt` files under `Sdk/tests/SmokeTests/data/ibt` and are the preferred repeatable smoke test set.
+IBT smoke tests are the preferred repeatable smoke test set. They replay `data/roadatlanta_2025.ibt`, the IBT file every test project shares; see [data](../../data/README.md).
 
 ```powershell
 dotnet run --project .\Sdk\tests\SmokeTests\SmokeTests.csproj -- --filter-trait Category=ibt

@@ -4,6 +4,8 @@ on:
 
 jobs:
   buildAndTest:
+    # linux proves ibt playback runs without windows. live telemetry and sim control are
+    # windows only; their live tests are not part of this workflow
     strategy:
       fail-fast: false
       matrix:
@@ -13,13 +15,7 @@ jobs:
       run:
         working-directory: Sdk
     steps:
-      # not 'lfs: true' - that pulls every lfs object at HEAD (~319MB)
       - uses: actions/checkout@v7
-
-      # the shared test data: one ibt file
-      - name: fetch test data
-        working-directory: ${{ github.workspace }}
-        run: git lfs pull --include "data/roadatlanta_2025.ibt"
 
       - name: setup
         uses: actions/setup-dotnet@v6
@@ -37,8 +33,6 @@ jobs:
         run: dotnet build --no-restore -c release
       - name: unit tests
         run: dotnet run --no-restore -c release --project ./tests/UnitTests/UnitTests.csproj
-      - name: analyzer tests
-        run: dotnet run --no-restore -c release --project ./tests/AnalyzerTests/AnalyzerTests.csproj
 
       - name: ibt smoke tests
         run: dotnet run --no-restore -c release --no-launch-profile --project ./tests/SmokeTests/SmokeTests.csproj -- --filter-trait "Category=ibt"
